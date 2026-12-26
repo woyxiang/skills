@@ -1,6 +1,6 @@
 ---
 name: mineru-to-md
-description: 用 MinerU API 把文档（PDF/DOCX）转成 Markdown。用户提到「文档转 markdown」「PDF 转 md」「提取 PDF 正文」「文献/资料转 md」「mineru」「批量解析 PDF」时使用。
+description: 用于阅读扫描版 PDF 等需要 OCR 的场景
 ---
 
 # mineru-to-md — 文档批量转 Markdown（MinerU API）
