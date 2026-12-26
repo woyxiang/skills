@@ -1,7 +1,6 @@
 ---
 name: mineru-to-md
-description: 用 MinerU 精准解析 API 把一批文档（PDF/DOCX）批量转成 Markdown（表格、公式、中文排版友好），epub 走 pandoc 本地转换。用户提到「文档转 markdown」「PDF 转 md」「提取 PDF 正文」「文献/资料转 md」「mineru」「批量解析 PDF」时使用。
-allowed-tools: Bash(python:*), Read
+description: 用 MinerU API 把文档（PDF/DOCX）转成 Markdown。用户提到「文档转 markdown」「PDF 转 md」「提取 PDF 正文」「文献/资料转 md」「mineru」「批量解析 PDF」时使用。
 ---
 
 # mineru-to-md — 文档批量转 Markdown（MinerU API）
@@ -14,10 +13,7 @@ allowed-tools: Bash(python:*), Read
 
 ## 前置条件
 
-- 环境变量 `MINERU_TOKEN`（MinerU API token；兼容 `MINERU_API_KEY`）
-- `curl`（Windows 10+ 自带；上传 OSS 直传必须用 curl，urllib 会因自动加
-  Content-Type 触发签名 403）
-- 可选：`pdfinfo` 或 `mutool`（统计 PDF 页数、修复损坏 PDF）；`pandoc`（epub）
+- 环境变量 `MINERU_TOKEN`
 
 ## 用法
 
@@ -41,13 +37,10 @@ python <本skill目录>/scripts/mineru_to_md.py --input refs --force
 - 已存在且非空的 `.md` 默认跳过；`--force` 覆盖
 - PDF 超过 200 页自动按 190 页分片提交，解析完按序合并回同一个 `.md`
 - 损坏 PDF（xref 坏）先用 `mutool clean` 修复再上传；修不好按原文件上传
-- 断点续跑：批次状态存 `<input>/.tmp/mineru/state.json`，中断后重跑同一命令即可续
+- 断点续跑：批次状态存临时目录下的 `mineru-to-md/state.json`，中断后重跑同一命令即可续
 - 结果 zip 只 Range 取其中最小的 `full.md`（整包回退），6 线程并发下载
 - 解析参数：vlm 模型、表格/公式开启、language=ch
 
 ## 常见问题
 
-- 报「环境变量 MINERU_TOKEN 未设置」→ 先 export/set 该变量
-- 上传 403 → 确认用的是 curl 直传（脚本已处理，不要改成 urllib 上传）
-- 大文件慢 → 正常：上传走 OSS 直传，解析异步轮询（20s 一查），下载只取 md
 - 想先小范围试跑 → 用 `--match` 过滤一两个文件

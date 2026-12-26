@@ -5,7 +5,7 @@
 - PDF 超过 200 页时按 190 页分片提交，解析完按序合并成同一个 .md
 - epub 不走 API：用 pandoc 本地提取正文
 - 已存在且非空的 .md 默认跳过（--force 覆盖）
-- 断点续跑：中间产物与任务状态放在 <input>/.tmp/mineru/
+- 断点续跑：中间产物与任务状态放在系统临时目录（Linux /tmp，Windows %TEMP%）下的 mineru-to-md/
 - 结果 zip 只 Range 取 full.md（整包回退），多线程并发下载
 
 用法：
@@ -27,6 +27,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -444,7 +445,7 @@ def main():
 
 if __name__ == "__main__":
     INPUT = Path(".")
-    WORK = INPUT / ".tmp" / "mineru"
+    WORK = Path(tempfile.gettempdir()) / "mineru-to-md"
     ZIPS = WORK / "zips"
     STATE = WORK / "state.json"
     main()
