@@ -7,7 +7,7 @@
 - 已存在且非空的 .md 默认跳过（--force 覆盖）
 - 断点续跑：中间产物与任务状态放在系统临时目录（Linux /tmp，Windows %TEMP%）下的 mineru-to-md/
 - 结果 zip 只 Range 取 full.md（整包回退），多线程并发下载
-
+- 结果 zip 只 Range 取 full.md 与图片条目（整包回退），图片存到 .md 同目录的 images/
 用法：
   python mineru_to_md.py                       # 处理 <input> 下所有支持格式
   python mineru_to_md.py --input refs          # 指定输入目录（默认当前目录）
@@ -49,6 +49,7 @@ WORKERS = 6               # 分片并发下载数
 API_EXTS = {".pdf", ".docx", ".doc"}
 LOCAL_EXTS = {".epub"}
 
+IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".svg", ".avif"}
 try:  # Windows 控制台默认 gbk，统一按 utf-8 输出
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -132,56 +133,104 @@ def _tail(url: str) -> tuple[int, bytes]:
     return total, data
 
 
-def fetch_full_md(url: str, key: str) -> str:
-    """只下载 zip 里最小的 full.md，不碰图片。失败时回退整包下载。"""
+def _cd_entries(url: str) -> tuple[int, list[tuple[str, int, int, int]]]:
+    """解析 zip 中央目录，返回 (整包大小, [(name, method, csize, lho), ...])。"""
+    total, tail = _tail(url)
+    tail_off = total - len(tail)
+    i = tail.rfind(b"PK\x05\x06")
+    if i < 0:
+        raise RuntimeError("找不到 EOCD")
+    cd_size, cd_off = struct.unpack("<II", tail[i + 12:i + 20])
+    cd = tail[cd_off - tail_off:cd_off - tail_off + cd_size] if \
+        cd_off >= tail_off else _range(url, cd_off, cd_off + cd_size - 1)
+    if len(cd) != cd_size:
+        raise RuntimeError("中央目录长度不符")
+    entries = []
+    p = 0
+    while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        (method,) = struct.unpack("<H", cd[p + 10:p + 12])
+        (csize,) = struct.unpack("<I", cd[p + 20:p + 24])
+        fnlen, extralen, cmtlen = struct.unpack("<HHH", cd[p + 28:p + 34])
+        (lho,) = struct.unpack("<I", cd[p + 42:p + 46])
+        name = cd[p + 46:p + 46 + fnlen].decode("utf-8", "replace")
+        entries.append((name, method, csize, lho))
+        p += 46 + fnlen + extralen + cmtlen
+    return total, entries
+
+
+def _fetch_entry(url: str, method: int, csize: int, lho: int) -> bytes:
+    """按 Range 读取 zip 内单个条目的原始数据并解压。"""
+    head = _range(url, lho, lho + 29)
+    fnlen, extralen = struct.unpack("<HH", head[26:30])
+    start = lho + 30 + fnlen + extralen
+    raw = _range(url, start, start + csize - 1)
+    return zlib.decompress(raw, -15) if method == 8 else raw
+
+
+def _is_image(name: str) -> bool:
+    return Path(name).suffix.lower() in IMG_EXTS
+
+
+def _save_image(img_dir: Path, name: str, data: bytes):
+    """按 zip 内相对路径落盘；已存在且非空的跳过（分片间重名的图片内容相同）。"""
+    dest = img_dir.joinpath(*name.split("/"))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists() or dest.stat().st_size == 0:
+        dest.write_bytes(data)
+
+
+def fetch_full_md(url: str, key: str, img_dir: Path | None = None) -> str:
+    """只下载 zip 里的 full.md；img_dir 给定时把图片条目也按 zip 内相对路径并发
+    下载到该目录下（条目 images/xxx.jpg → img_dir/images/xxx.jpg，与 md 引用
+    一致，无需改写）。失败时回退整包下载。"""
     ZIPS.mkdir(parents=True, exist_ok=True)
     try:
-        total, tail = _tail(url)
-        tail_off = total - len(tail)
-        i = tail.rfind(b"PK\x05\x06")
-        if i < 0:
-            raise RuntimeError("找不到 EOCD")
-        cd_size, cd_off = struct.unpack("<II", tail[i + 12:i + 20])
-        cd = tail[cd_off - tail_off:cd_off - tail_off + cd_size] if \
-            cd_off >= tail_off else _range(url, cd_off, cd_off + cd_size - 1)
-        if len(cd) != cd_size:
-            raise RuntimeError("中央目录长度不符")
-
-        best = None
-        p = 0
-        while p + 46 <= len(cd) and cd[p:p + 4] == b"PK\x01\x02":
-            (method,) = struct.unpack("<H", cd[p + 10:p + 12])
-            (csize,) = struct.unpack("<I", cd[p + 20:p + 24])
-            fnlen, extralen, cmtlen = struct.unpack("<HHH", cd[p + 28:p + 34])
-            (lho,) = struct.unpack("<I", cd[p + 42:p + 46])
-            name = cd[p + 46:p + 46 + fnlen].decode("utf-8", "replace")
-            if name.endswith("full.md") and (best is None or len(name) < len(best[0])):
-                best = (name, method, csize, lho)
-            p += 46 + fnlen + extralen + cmtlen
+        total, entries = _cd_entries(url)
+        best = min((e for e in entries if e[0].endswith("full.md")),
+                   key=lambda e: len(e[0]), default=None)
         if best is None:
             raise RuntimeError("中央目录里没有 full.md")
         name, method, csize, lho = best
         if csize == 0xFFFFFFFF or lho == 0xFFFFFFFF:
             raise RuntimeError("zip64 条目，走整包回退")
+        md = _fetch_entry(url, method, csize, lho).decode("utf-8", "replace")
+        log(f"    ↳ {name} 只取 {csize // 1024} KB（整包 {total // 1024 // 1024} MB）")
 
-        head = _range(url, lho, lho + 29)
-        fnlen, extralen = struct.unpack("<HH", head[26:30])
-        start = lho + 30 + fnlen + extralen
-        raw = _range(url, start, start + csize - 1)
-        md = zlib.decompress(raw, -15) if method == 8 else raw
-        log(f"    ↳ {name} 只取 {len(raw) // 1024} KB（整包 {total // 1024 // 1024} MB）")
-        return md.decode("utf-8", "replace")
+        if img_dir is not None:
+            imgs = [e for e in entries
+                    if _is_image(e[0]) and not e[0].endswith("/")
+                    and 0 < e[2] != 0xFFFFFFFF and e[3] != 0xFFFFFFFF]
+            if imgs:
+                img_dir.mkdir(parents=True, exist_ok=True)
+                log(f"    ↳ 下载图片 {len(imgs)} 张 → {img_dir}")
+
+                def grab(e):
+                    try:
+                        _save_image(img_dir, e[0], _fetch_entry(url, e[1], e[2], e[3]))
+                    except Exception as ex:
+                        log(f"    ! 图片 {e[0]} 下载失败：{ex}")
+
+                with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+                    list(ex.map(grab, imgs))
+        return md
     except Exception as e:
         log(f"    ! Range 取 md 失败（{e}），回退整包下载")
         dest = ZIPS / f"{key}.zip"
         if not dest.exists() or dest.stat().st_size == 0:
             urllib.request.urlretrieve(url, dest)
         with zipfile.ZipFile(dest) as z:
+            if img_dir is not None:
+                n_img = 0
+                for n in z.namelist():
+                    if _is_image(n) and not n.endswith("/"):
+                        _save_image(img_dir, n, z.read(n))
+                        n_img += 1
+                if n_img:
+                    log(f"    ↳ 从整包解出图片 {n_img} 张 → {img_dir}")
             cands = [n for n in z.namelist() if n.endswith("full.md")]
             if not cands:
                 raise RuntimeError(f"zip 中没有 full.md：{z.namelist()[:8]}")
             return z.read(min(cands, key=len)).decode("utf-8", "replace")
-
 
 # ---------------------------------------------------------------- main 流程
 def load_state() -> dict:
@@ -310,7 +359,7 @@ def poll_batch(batch_id: str, tasks: list[dict]) -> list[dict]:
 
 
 def write_merged(results: list[dict]) -> dict:
-    """按 rel 聚合分片，并发下载各 full.md，按 part 顺序合并，写入目标 .md"""
+    """按 rel 聚合分片，并发下载各 full.md 与图片，按 part 顺序合并，写入目标 .md"""
     by_rel: dict[str, list[dict]] = {}
     for r in results:
         if "error" in r:
@@ -319,7 +368,9 @@ def write_merged(results: list[dict]) -> dict:
 
     def one(r):
         try:
-            return r, fetch_full_md(r["zip"], data_id(r["rel"], r["part"])).strip() + "\n"
+            img_dir = r["target"].parent  # 图片按 zip 内路径（images/xxx.jpg）落到 md 旁
+            return r, fetch_full_md(r["zip"], data_id(r["rel"], r["part"]),
+                                    img_dir).strip() + "\n"
         except Exception as e:
             log(f"  ✗ {r['rel']} part={r['part']} 取 md 失败：{e}")
             return r, None
