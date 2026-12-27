@@ -3,13 +3,9 @@ name: mineru-to-md
 description: 用于阅读扫描版 PDF 等需要 OCR 的场景
 ---
 
-# mineru-to-md — 文档批量转 Markdown（MinerU API）
+# 文档批量转 Markdown
 
-把一个目录下的 PDF / DOCX / DOC 用 MinerU 精准解析 API（vlm 模型）转成与源文件
-同目录同名的 `.md`；epub 不用 API，本地 pandoc 提取正文。适合文献库、素材库、
-论文参考资料批量转 Markdown 的场景。
-
-脚本位置：本 skill 目录下 `scripts/mineru_to_md.py`（纯 Python 标准库，无第三方依赖）。
+把一个目录下的 PDF / DOCX / DOC 用 MinerU 精准解析 API（vlm 模型）转成与源文件同目录同名的 `.md`
 
 ## 前置条件
 
@@ -19,16 +15,13 @@ description: 用于阅读扫描版 PDF 等需要 OCR 的场景
 
 ```sh
 # 转换某目录下所有支持格式（默认当前目录）
-python <本skill目录>/scripts/mineru_to_md.py --input <文档目录>
+python scripts/mineru_to_md.py --input <文档目录>
 
 # 只处理路径含某子串的文件
-python <本skill目录>/scripts/mineru_to_md.py --input refs --match Baker
-
-# 只转 epub（本地 pandoc，不消耗 API）
-python <本skill目录>/scripts/mineru_to_md.py --input refs --epub
+python scripts/mineru_to_md.py --input refs --match Baker
 
 # 覆盖已存在的 .md
-python <本skill目录>/scripts/mineru_to_md.py --input refs --force
+python scripts/mineru_to_md.py --input refs --force
 ```
 
 ## 行为约定
